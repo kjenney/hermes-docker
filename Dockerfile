@@ -1,9 +1,7 @@
 FROM nousresearch/hermes-agent
 
-# Tailscale client/daemon binaries (static tarball from pkgs.tailscale.com;
-# the official apt repo is no longer served). The client is used by the
-# container to talk to the tailscaled sidecar in docker-compose.yml.
 RUN apt update \
+    && apt upgrade -y \
     && apt install -y \
     ca-certificates \
     chromium \
@@ -15,6 +13,10 @@ RUN apt update \
     fonts-noto-cjk \
     fonts-noto-color-emoji \
     && apt clean
+
+# Tailscale client/daemon binaries (static tarball from pkgs.tailscale.com;
+# the official apt repo is no longer served). The client is used by the
+# container to talk to the tailscaled sidecar in docker-compose.yml.
 RUN curl -fsSL https://pkgs.tailscale.com/stable/tailscale_latest_amd64.tgz -o /tmp/ts.tgz \
     && tar -xzf /tmp/ts.tgz -C /tmp \
     && install -m 0755 /tmp/tailscale_*/tailscale /usr/local/bin/tailscale \
