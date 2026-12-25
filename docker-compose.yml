@@ -1,0 +1,86 @@
+# Hermes + Tailscale
+#
+#   tailscaled     Tailscale daemon, runs as a sidecar. State and socket live in
+#                  /data/.hermes/tailscale, shared with the other containers.
+#   tailscale-init One-shot: joins the tailnet (`tailscale up`, as root so the
+#                  daemon's LocalAPI allows it). On first start this blocks
+#                  until the login URL is approved. hermes waits for it.
+#   hermes         Built from ./Dockerfile (includes the tailscale client).
+#                  Runs `hermes gateway run` once the tailnet join is done.
+#
+# First start: `docker logs -f tailscale-init` prints the Tailscale login URL,
+# or start with TS_AUTHKEY=tla-... for a non-interactive login.
+# A failed join is only a warning — hermes still starts, without tailnet access.
+
+services:
+  tailscaled:
+    image: tailscale/tailscale:latest
+    container_name: tailscaled
+    hostname: hermes
+    restart: unless-stopped
+    # Root for CAP_NET_ADMIN (non-root processes don't keep container caps
+    # here); group is the hermes GID so the socket (umask 007) is also
+    # group-writable for the hermes user's `tailscale status` etc.
+    user: "0:${HERMES_GID:-1000}"
+    cap_add:
+      - net_admin
+      - net_raw
+    devices:
+      - /dev/net/tun
+    # State and socket live in /var/run/tailscale — the client's default
+    # socket path — so the other containers (same dir bind-mounted) find it
+    # without any flags.
+    command: sh -c 'umask 007; exec tailscaled --statedir=/var/run/tailscale --socket=/var/run/tailscale/tailscaled.sock'
+    volumes:
+      - /data/.hermes/tailscale:/var/run/tailscale
+    networks:
+      - tsnet
+
+  tailscale-init:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-init
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+    volumes:
+      - /data/.hermes/tailscale:/var/run/tailscale
+    networks:
+      - tsnet
+    depends_on:
+      - tailscaled
+    restart: "no"
+    command: >
+      sh -c '
+        i=0;
+        while ! tailscale status >/dev/null 2>&1 && [ $$i -lt 30 ]; do sleep 1; i=$$((i+1)); done;
+        if [ -n "$$TS_AUTHKEY" ]; then set -- --auth-key="$$TS_AUTHKEY"; fi
+        tailscale up "$$@" || echo "[tailscale] WARNING: join failed; hermes will run without tailnet access" >&2
+      '
+
+  hermes:
+    build: .
+    image: hermes
+    container_name: hermes
+    restart: unless-stopped
+    depends_on:
+      tailscale-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      HERMES_UID: "${HERMES_UID:-1000}"
+      HERMES_GID: "${HERMES_GID:-1000}"
+      HERMES_DASHBOARD: "1"
+    ports:
+      - "8642:8642"
+      - "9119:9119"
+    volumes:
+      - /data/.hermes/tailscale:/var/run/tailscale
+      - /data/.hermes:/opt/data
+      - /data/hermes/projects:/opt/data/projects
+      - /data/hermes/scripts:/opt/data/scripts
+      - /data/hermes/skills:/opt/data/skills
+    command: hermes gateway run
+
+networks:
+  tsnet:
+    driver: bridge
